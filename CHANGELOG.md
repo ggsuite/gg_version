@@ -7,6 +7,7 @@
 - Upgrade the DNA
 - Upgrade the SDK, the dependencies and the DNA
 - Upgrade the SDK and the DNA and run migrate_doc_structure.dart
+- Import the version file with .js in the generated TypeScript test, repair the import of tests an older gg generated, name the test .node.test.ts next to node-only tests and allow long lines for long Dart package names
 
 ## 5.7.3 - 2026-11-06
 

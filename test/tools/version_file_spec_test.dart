@@ -166,7 +166,7 @@ void main() {
           expect(spec.testPath('p'), 'lib_ts/test/p_version.spec.ts');
           expect(
             spec.renderTest(slug: 'p', manifestFile: 'package.json'),
-            contains("from '../p_version'"),
+            contains("from '../p_version.js'"),
           );
         });
 
@@ -179,7 +179,7 @@ void main() {
           expect(spec.testPath('p'), 'test/p_version.spec.ts');
           expect(
             spec.renderTest(slug: 'p', manifestFile: 'package.json'),
-            contains("from '../src/p_version'"),
+            contains("from '../src/p_version.js'"),
           );
         });
 
@@ -191,7 +191,7 @@ void main() {
 
           expect(
             spec.renderTest(slug: 'p', manifestFile: 'package.json'),
-            contains("from './p_version'"),
+            contains("from './p_version.js'"),
           );
         });
 
@@ -216,6 +216,19 @@ void main() {
             expect(
               VersionFileSpec.typeScriptSpecFor(dir)!.testPath('p'),
               'test/p_version.spec.ts',
+            );
+          });
+
+          test('.node.test.ts when node-only tests are there', () {
+            // A browser project runs every *.test.ts but *.node.test.ts, and
+            // the mirror test reads files with node:fs.
+            write('tsconfig.json', '{}');
+            write('test/a.test.ts', '');
+            write('test/b.node.test.ts', '');
+
+            expect(
+              VersionFileSpec.typeScriptSpecFor(dir)!.testPath('p'),
+              'test/p_version.node.test.ts',
             );
           });
 
@@ -246,8 +259,10 @@ void main() {
             'ts/p_version.ts',
             'test/p_version.spec.ts',
             'test/p_version.test.ts',
+            'test/p_version.node.test.ts',
             'ts/test/p_version.spec.ts',
             'ts/test/p_version.test.ts',
+            'ts/test/p_version.node.test.ts',
           });
         });
       });
@@ -293,6 +308,39 @@ void main() {
         // The generated test embeds this into a RegExp.
         final decl = VersionFileSpec.dartSpec.declaration('gg_version');
         expect(RegExp(r'[\\^$.|?*+()\[\]{}]').hasMatch(decl), isFalse);
+      });
+    });
+
+    group('repairTest()', () {
+      const spec = VersionFileSpec.typeScriptSpec;
+      String current() => spec.renderTest(slug: 'p', manifestFile: 'pkg.json');
+      String old() => current().replaceFirst("p_version.js'", "p_version'");
+
+      test('should add .js to the import an older gg wrote', () {
+        expect(old(), isNot(current()));
+        expect(spec.repairTest(old(), slug: 'p'), current());
+      });
+
+      test('should keep edits by hand and double quotes', () {
+        final edited =
+            '${old().replaceAll("'../src/p_version'", '"../src/p_version"')}'
+            '// hand edited\n';
+
+        final repaired = spec.repairTest(edited, slug: 'p')!;
+
+        expect(repaired, contains('from "../src/p_version.js"'));
+        expect(repaired, endsWith('// hand edited\n'));
+      });
+
+      test('should leave a current test alone', () {
+        expect(spec.repairTest(current(), slug: 'p'), isNull);
+      });
+
+      test('should never touch a dart test', () {
+        const dart = VersionFileSpec.dartSpec;
+        final test = dart.renderTest(slug: 'p', manifestFile: 'pubspec.yaml');
+
+        expect(dart.repairTest(test, slug: 'p'), isNull);
       });
     });
 
@@ -380,7 +428,7 @@ void main() {
         expect(
           content,
           contains(
-            "import { tsFixtureVersion } from '../src/ts_fixture_version'",
+            "import { tsFixtureVersion } from '../src/ts_fixture_version.js'",
           ),
         );
         expect(content, contains("from 'node:fs'"));
@@ -390,6 +438,16 @@ void main() {
         // work under every module format.
         expect(content, isNot(contains('import.meta')));
         expect(content, isNot(contains('__dirname')));
+      });
+
+      test('should import the version file with .js', () {
+        // tsc rejects an import without extension under `nodenext`.
+        final content = VersionFileSpec.typeScriptSpec.renderTest(
+          slug: 'p',
+          manifestFile: 'package.json',
+        );
+
+        expect(content, contains("from '../src/p_version.js';"));
       });
 
       test('should keep every line within 80 characters', () {
@@ -420,6 +478,32 @@ void main() {
             }
           }
         }
+      });
+
+      test('should allow long lines only for long dart package names', () {
+        const long = 'a_package_whose_name_is_as_long_as_pub_dev_allows_it_x';
+        for (final spec in const [
+          VersionFileSpec.dartSpec,
+          VersionFileSpec.typeScriptSpec,
+        ]) {
+          final manifest = spec.isDart ? 'pubspec.yaml' : 'package.json';
+          final files = [
+            spec.renderSource(slug: long, version: '1.0.0', packageName: long),
+            spec.renderTest(slug: long, manifestFile: manifest),
+          ];
+          for (final content in files) {
+            expect(
+              content.contains('ignore_for_file: lines_longer_than_80_chars'),
+              spec.isDart,
+            );
+          }
+        }
+
+        final short = VersionFileSpec.dartSpec.renderTest(
+          slug: 'p',
+          manifestFile: 'pubspec.yaml',
+        );
+        expect(short, isNot(contains('ignore_for_file')));
       });
 
       test('should not depend on the version', () {
