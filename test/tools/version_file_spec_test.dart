@@ -60,6 +60,36 @@ void main() {
     });
   });
 
+  group('versionFilePathPatterns', () {
+    bool matches(String path) =>
+        versionFilePathPatterns.any((pattern) => pattern.hasMatch(path));
+
+    test('should match every path a spec writes', () {
+      for (final path in [
+        VersionFileSpec.dartSpec.sourcePath('p'),
+        VersionFileSpec.dartSpec.testPath('p'),
+        VersionFileSpec.typeScriptSpec.sourcePath('p'),
+        VersionFileSpec.typeScriptSpec.testPath('p'),
+        'typescript/p_version.ts',
+        'typescript/test/p_version.test.ts',
+        'test/p_version.node.test.ts',
+        'packages/x/lib/src/p_version.dart',
+      ]) {
+        expect(matches(path), isTrue, reason: path);
+      }
+    });
+
+    test('should not match other files', () {
+      for (final path in [
+        'lib/p_version.dart',
+        'lib/src/version.dart',
+        'test/p_version.browser.test.ts',
+      ]) {
+        expect(matches(path), isFalse, reason: path);
+      }
+    });
+  });
+
   group('VersionFileSpec', () {
     group('forProjectType()', () {
       test('should return the dart spec for dart', () {
@@ -166,7 +196,7 @@ void main() {
           expect(spec.testPath('p'), 'lib_ts/test/p_version.spec.ts');
           expect(
             spec.renderTest(slug: 'p', manifestFile: 'package.json'),
-            contains("from '../p_version'"),
+            contains("from '../p_version.js'"),
           );
         });
 
@@ -179,7 +209,7 @@ void main() {
           expect(spec.testPath('p'), 'test/p_version.spec.ts');
           expect(
             spec.renderTest(slug: 'p', manifestFile: 'package.json'),
-            contains("from '../src/p_version'"),
+            contains("from '../src/p_version.js'"),
           );
         });
 
@@ -191,7 +221,7 @@ void main() {
 
           expect(
             spec.renderTest(slug: 'p', manifestFile: 'package.json'),
-            contains("from './p_version'"),
+            contains("from './p_version.js'"),
           );
         });
 
@@ -212,6 +242,30 @@ void main() {
             write('tsconfig.json', '{}');
             write('test/a.test.ts', '');
             write('test/b.spec.ts', '');
+
+            expect(
+              VersionFileSpec.typeScriptSpecFor(dir)!.testPath('p'),
+              'test/p_version.spec.ts',
+            );
+          });
+
+          test('.node.test.ts when node-only tests are there', () {
+            // A browser project runs every *.test.ts but *.node.test.ts, and
+            // the mirror test reads files with node:fs.
+            write('tsconfig.json', '{}');
+            write('test/a.test.ts', '');
+            write('test/b.node.test.ts', '');
+
+            expect(
+              VersionFileSpec.typeScriptSpecFor(dir)!.testPath('p'),
+              'test/p_version.node.test.ts',
+            );
+          });
+
+          test('.spec.ts next to an old generated node test', () {
+            write('tsconfig.json', '{}');
+            write('test/a.spec.ts', '');
+            write('test/p_version.node.test.ts', '');
 
             expect(
               VersionFileSpec.typeScriptSpecFor(dir)!.testPath('p'),
@@ -246,8 +300,10 @@ void main() {
             'ts/p_version.ts',
             'test/p_version.spec.ts',
             'test/p_version.test.ts',
+            'test/p_version.node.test.ts',
             'ts/test/p_version.spec.ts',
             'ts/test/p_version.test.ts',
+            'ts/test/p_version.node.test.ts',
           });
         });
       });
@@ -293,6 +349,53 @@ void main() {
         // The generated test embeds this into a RegExp.
         final decl = VersionFileSpec.dartSpec.declaration('gg_version');
         expect(RegExp(r'[\\^$.|?*+()\[\]{}]').hasMatch(decl), isFalse);
+      });
+    });
+
+    group('repairTest()', () {
+      const spec = VersionFileSpec.typeScriptSpec;
+      String current() => spec.renderTest(slug: 'p', manifestFile: 'pkg.json');
+      String old() => current().replaceFirst("p_version.js'", "p_version'");
+
+      test('should add .js to the import an older gg wrote', () {
+        expect(old(), isNot(current()));
+        expect(spec.repairTest(old(), slug: 'p'), current());
+      });
+
+      test('should keep edits by hand and double quotes', () {
+        final edited =
+            '${old().replaceAll("'../src/p_version'", '"../src/p_version"')}'
+            '// hand edited\n';
+
+        final repaired = spec.repairTest(edited, slug: 'p')!;
+
+        expect(repaired, contains('from "../src/p_version.js"'));
+        expect(repaired, endsWith('// hand edited\n'));
+      });
+
+      test('should leave a current test alone', () {
+        expect(spec.repairTest(current(), slug: 'p'), isNull);
+      });
+
+      test('should leave a dart test with short lines alone', () {
+        const dart = VersionFileSpec.dartSpec;
+        final test = dart.renderTest(slug: 'p', manifestFile: 'pubspec.yaml');
+
+        expect(dart.repairTest(test, slug: 'p'), isNull);
+      });
+
+      test('should allow long lines in an old dart test', () {
+        const dart = VersionFileSpec.dartSpec;
+        const slug = 'a_package_whose_name_is_as_long_as_pub_dev_allows_it_x';
+        final test = dart.renderTest(slug: slug, manifestFile: 'pubspec.yaml');
+        final old = test.replaceFirst(
+          '// ignore_for_file: lines_longer_than_80_chars\n\n',
+          '',
+        );
+
+        expect(old, isNot(test));
+        expect(dart.repairTest(old, slug: slug), test);
+        expect(dart.repairTest(test, slug: slug), isNull);
       });
     });
 
@@ -380,7 +483,7 @@ void main() {
         expect(
           content,
           contains(
-            "import { tsFixtureVersion } from '../src/ts_fixture_version'",
+            "import { tsFixtureVersion } from '../src/ts_fixture_version.js'",
           ),
         );
         expect(content, contains("from 'node:fs'"));
@@ -390,6 +493,16 @@ void main() {
         // work under every module format.
         expect(content, isNot(contains('import.meta')));
         expect(content, isNot(contains('__dirname')));
+      });
+
+      test('should import the version file with .js', () {
+        // tsc rejects an import without extension under `nodenext`.
+        final content = VersionFileSpec.typeScriptSpec.renderTest(
+          slug: 'p',
+          manifestFile: 'package.json',
+        );
+
+        expect(content, contains("from '../src/p_version.js';"));
       });
 
       test('should keep every line within 80 characters', () {
@@ -420,6 +533,45 @@ void main() {
             }
           }
         }
+      });
+
+      test('should allow long lines before a long version needs it', () {
+        // The declaration fits with 1.0.0 but not with a long release.
+        const spec = VersionFileSpec.dartSpec;
+        const slug = 'pkg_with_a_name_long_enough_for_this_one';
+        final declaration = spec.declaration(slug);
+
+        expect('$declaration\'1.0.0\';'.length, lessThanOrEqualTo(80));
+        expect(
+          spec.renderSource(slug: slug, version: '1.0.0', packageName: 'p'),
+          contains('ignore_for_file: lines_longer_than_80_chars'),
+        );
+      });
+
+      test('should allow long lines only for long dart package names', () {
+        const long = 'a_package_whose_name_is_as_long_as_pub_dev_allows_it_x';
+        for (final spec in const [
+          VersionFileSpec.dartSpec,
+          VersionFileSpec.typeScriptSpec,
+        ]) {
+          final manifest = spec.isDart ? 'pubspec.yaml' : 'package.json';
+          final files = [
+            spec.renderSource(slug: long, version: '1.0.0', packageName: long),
+            spec.renderTest(slug: long, manifestFile: manifest),
+          ];
+          for (final content in files) {
+            expect(
+              content.contains('ignore_for_file: lines_longer_than_80_chars'),
+              spec.isDart,
+            );
+          }
+        }
+
+        final short = VersionFileSpec.dartSpec.renderTest(
+          slug: 'p',
+          manifestFile: 'pubspec.yaml',
+        );
+        expect(short, isNot(contains('ignore_for_file')));
       });
 
       test('should not depend on the version', () {

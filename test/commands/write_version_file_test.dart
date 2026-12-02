@@ -270,6 +270,55 @@ void main() {
           );
         });
 
+        test('should replace the test an older gg generated', () async {
+          // gg 17.7.2 imported the version file without extension, which
+          // tsc rejects under `nodenext`.
+          addTypeScriptPackage();
+          await writeVersionFile.apply(directory: d, ggLog: messages.add);
+          final current = testOf('ts_fixture', dart: false).readAsStringSync();
+          testOf('ts_fixture', dart: false).writeAsStringSync(
+            current.replaceFirst("_version.js'", "_version'"),
+          );
+
+          final written = await writeVersionFile.apply(
+            directory: d,
+            ggLog: messages.add,
+          );
+
+          expect(testOf('ts_fixture', dart: false).readAsStringSync(), current);
+          expect(
+            pathsOf(written),
+            contains(p.normalize(testOf('ts_fixture', dart: false).path)),
+          );
+        });
+
+        test('should fix the import of a hand-edited old test', () async {
+          addTypeScriptPackage();
+          await writeVersionFile.apply(directory: d, ggLog: messages.add);
+          final file = testOf('ts_fixture', dart: false);
+          final current = file.readAsStringSync();
+          file.writeAsStringSync(
+            '${current.replaceFirst("_version.js'", "_version'")}// mine\n',
+          );
+
+          await writeVersionFile.apply(directory: d, ggLog: messages.add);
+
+          expect(file.readAsStringSync(), '$current// mine\n');
+        });
+
+        test('should keep a hand-edited generated test', () async {
+          addTypeScriptPackage();
+          await writeVersionFile.apply(directory: d, ggLog: messages.add);
+          final custom =
+              '${testOf('ts_fixture', dart: false).readAsStringSync()}'
+              '// hand edited\n';
+          testOf('ts_fixture', dart: false).writeAsStringSync(custom);
+
+          await writeVersionFile.apply(directory: d, ggLog: messages.add);
+
+          expect(testOf('ts_fixture', dart: false).readAsStringSync(), custom);
+        });
+
         test('should keep a hand-written *.test.ts', () async {
           addTypeScriptPackage();
           final own = File('${d.path}/test/ts_fixture_version.test.ts')
@@ -352,7 +401,10 @@ void main() {
             contains("export const bridgeVersion = '2.5.0';"),
           );
           final test = at('typescript/test/bridge_version.test.ts');
-          expect(test.readAsStringSync(), contains("from '../bridge_version'"));
+          expect(
+            test.readAsStringSync(),
+            contains("from '../bridge_version.js'"),
+          );
           expect(
             test.readAsStringSync(),
             contains("const path = 'typescript/bridge_version.ts';"),
@@ -519,6 +571,47 @@ void main() {
             ),
           );
         });
+      });
+    });
+
+    group('sync(directory)', () {
+      test('should name the layout, also when nothing changed', () async {
+        addDartPackage();
+        final layout = [
+          p.normalize(sourceOf('my_package').path),
+          p.normalize(testOf('my_package').path),
+        ];
+
+        final first = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+        final second = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+
+        expect(pathsOf(first.written), unorderedEquals(layout));
+        expect(pathsOf(first.layout), layout);
+        expect(second.written, isEmpty);
+        expect(pathsOf(second.layout), layout);
+      });
+
+      test('should name nothing without a manifest or a name', () async {
+        final none = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+        expect(none.layout, isEmpty);
+
+        File('${d.path}/pubspec.yaml').writeAsStringSync('version: 1.0.0\n');
+        final nameless = await writeVersionFile.sync(
+          directory: d,
+          ggLog: (_) {},
+        );
+        expect(nameless.layout, isEmpty);
+      });
+
+      test('should name only the dart files of a hybrid', () async {
+        addDartPackage();
+        File('${d.path}/package.json').writeAsStringSync(
+          jsonEncode({'name': 'my_package', 'version': '1.2.3'}),
+        );
+
+        final result = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+
+        expect(result.layout, hasLength(2));
       });
     });
 

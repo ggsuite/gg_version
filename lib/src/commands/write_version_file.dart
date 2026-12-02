@@ -52,7 +52,8 @@ class WriteVersionFile extends DirCommand<void> {
   /// repeatedly does not churn the working tree. The mirror test is only
   /// rewritten when it is missing or does not carry [versionFileMarker] — that
   /// is what distinguishes a real generated test from the boilerplate stub
-  /// `gg_test` plants for any `lib/src` file without a test.
+  /// `gg_test` plants for any `lib/src` file without a test. A generated test
+  /// only gets what an older gg wrote wrong repaired.
   ///
   /// Generated TypeScript files left where an older gg put them — `src/` and
   /// `test/` of a bridge that keeps its code in `typescript/`, a mirror test
@@ -63,44 +64,50 @@ class WriteVersionFile extends DirCommand<void> {
     required Directory directory,
     required GgLog ggLog,
     String? version,
+  }) async => (await sync(
+    directory: directory,
+    ggLog: ggLog,
+    version: version,
+  )).written;
+
+  // ...........................................................................
+  /// Like [apply], and also names the files of the current layout, whether
+  /// they changed or not.
+  Future<({List<File> written, List<File> layout})> sync({
+    required Directory directory,
+    required GgLog ggLog,
+    String? version,
   }) async {
     await check(directory: directory);
 
     final type = checkProjectType(directory);
     if (type == ProjectType.none) {
       ggLog('No manifest found - no version file is written.');
-      return [];
+      return (written: <File>[], layout: <File>[]);
     }
 
     final catalog = _catalog ?? await LanguageCatalog.load();
     final written = <File>[];
+    final layout = <File>[];
 
-    // A bridge publishes as TypeScript but its Dart side must stay in
-    // lock-step, so both languages get their own version file. The two
-    // manifests may carry different package names.
-    final types = <ProjectType>[
-      type,
-      if (isBridgeProject(directory)) detectProjectType(directory),
-    ];
-
-    for (final projectType in types) {
+    for (final projectType in _typesOf(directory, type)) {
       // Null only for TypeScript in a hybrid without TypeScript code: its old
       // generated files are still cleaned up.
       final spec = VersionFileSpec.forDirectory(projectType, directory);
 
-      written.addAll(
-        await _writeFor(
-          directory: directory,
-          projectType: projectType,
-          spec: spec,
-          catalog: catalog,
-          version: version,
-          ggLog: ggLog,
-        ),
+      final result = await _writeFor(
+        directory: directory,
+        projectType: projectType,
+        spec: spec,
+        catalog: catalog,
+        version: version,
+        ggLog: ggLog,
       );
+      written.addAll(result.written);
+      layout.addAll(result.layout);
     }
 
-    return written;
+    return (written: written, layout: layout);
   }
 
   // ######################
@@ -110,7 +117,15 @@ class WriteVersionFile extends DirCommand<void> {
   final LanguageCatalog? _catalog;
 
   // ...........................................................................
-  Future<List<File>> _writeFor({
+  /// A bridge publishes as TypeScript, but its Dart side must stay in
+  /// lock-step, so both languages get their own version file.
+  static List<ProjectType> _typesOf(Directory directory, ProjectType type) => [
+    type,
+    if (isBridgeProject(directory)) detectProjectType(directory),
+  ];
+
+  // ...........................................................................
+  Future<({List<File> written, List<File> layout})> _writeFor({
     required Directory directory,
     required ProjectType projectType,
     required VersionFileSpec? spec,
@@ -129,12 +144,12 @@ class WriteVersionFile extends DirCommand<void> {
       packageName = await manifest.readName();
     } on ManifestException {
       ggLog('No "name" in ${manifestSpec.file} - no version file is written.');
-      return [];
+      return (written: <File>[], layout: <File>[]);
     }
 
     final resolvedVersion = version ?? await manifest.readVersionString();
     if (resolvedVersion == null) {
-      throw Exception('"version:" not found in ${manifestSpec.file}');
+      throw ManifestException('"version:" not found in ${manifestSpec.file}');
     }
 
     final slug = versionFileSlug(packageName);
@@ -142,13 +157,14 @@ class WriteVersionFile extends DirCommand<void> {
 
     if (spec == null) {
       ggLog('No tsconfig.json - no TypeScript version file is written.');
-      return _deleteStale(
+      final deleted = await _deleteStale(
         candidates: VersionFileSpec.typeScriptSpec.typeScriptLocations(
           directory,
           slug,
         ),
         keep: const [],
       );
+      return (written: deleted, layout: <File>[]);
     }
 
     // The version file - rewritten whenever the version literal changed.
@@ -162,9 +178,16 @@ class WriteVersionFile extends DirCommand<void> {
       written.add(sourceFile);
     }
 
-    // The mirror test - only when missing or not generated by us.
+    // The mirror test - when missing or not generated by us; else repaired.
     final testFile = spec.testFile(directory, slug);
-    if (!await _isGenerated(testFile)) {
+    final generated = await _generatedContent(testFile);
+    if (generated != null) {
+      final repaired = spec.repairTest(generated, slug: slug);
+      if (repaired != null) {
+        await testFile.writeAsString(repaired);
+        written.add(testFile);
+      }
+    } else {
       final test = spec.renderTest(slug: slug, manifestFile: manifestSpec.file);
       await _writeIfChanged(testFile, test);
       written.add(testFile);
@@ -188,7 +211,7 @@ class WriteVersionFile extends DirCommand<void> {
       );
     }
 
-    return written;
+    return (written: written, layout: [sourceFile, testFile]);
   }
 
   // ...........................................................................
@@ -219,8 +242,15 @@ class WriteVersionFile extends DirCommand<void> {
   ///
   /// A file without the marker was written by hand and is never touched.
   Future<bool> _isGenerated(File file) async =>
-      await file.exists() &&
-      (await file.readAsString()).contains(versionFileMarker);
+      await _generatedContent(file) != null;
+
+  // ...........................................................................
+  /// The content of [file] when it exists and carries [versionFileMarker].
+  Future<String?> _generatedContent(File file) async {
+    if (!await file.exists()) return null;
+    final content = await file.readAsString();
+    return content.contains(versionFileMarker) ? content : null;
+  }
 
   // ...........................................................................
   /// Writes [content] to [file] unless it already holds exactly that content.
