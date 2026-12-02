@@ -60,6 +60,36 @@ void main() {
     });
   });
 
+  group('versionFilePathPatterns', () {
+    bool matches(String path) =>
+        versionFilePathPatterns.any((pattern) => pattern.hasMatch(path));
+
+    test('should match every path a spec writes', () {
+      for (final path in [
+        VersionFileSpec.dartSpec.sourcePath('p'),
+        VersionFileSpec.dartSpec.testPath('p'),
+        VersionFileSpec.typeScriptSpec.sourcePath('p'),
+        VersionFileSpec.typeScriptSpec.testPath('p'),
+        'typescript/p_version.ts',
+        'typescript/test/p_version.test.ts',
+        'test/p_version.node.test.ts',
+        'packages/x/lib/src/p_version.dart',
+      ]) {
+        expect(matches(path), isTrue, reason: path);
+      }
+    });
+
+    test('should not match other files', () {
+      for (final path in [
+        'lib/p_version.dart',
+        'lib/src/version.dart',
+        'test/p_version.browser.test.ts',
+      ]) {
+        expect(matches(path), isFalse, reason: path);
+      }
+    });
+  });
+
   group('VersionFileSpec', () {
     group('forProjectType()', () {
       test('should return the dart spec for dart', () {
@@ -232,6 +262,17 @@ void main() {
             );
           });
 
+          test('.spec.ts next to an old generated node test', () {
+            write('tsconfig.json', '{}');
+            write('test/a.spec.ts', '');
+            write('test/p_version.node.test.ts', '');
+
+            expect(
+              VersionFileSpec.typeScriptSpecFor(dir)!.testPath('p'),
+              'test/p_version.spec.ts',
+            );
+          });
+
           test('.spec.ts when only a generated mirror test is there', () {
             write('tsconfig.json', '{}');
             write('test/p_version.test.ts', '');
@@ -336,11 +377,25 @@ void main() {
         expect(spec.repairTest(current(), slug: 'p'), isNull);
       });
 
-      test('should never touch a dart test', () {
+      test('should leave a dart test with short lines alone', () {
         const dart = VersionFileSpec.dartSpec;
         final test = dart.renderTest(slug: 'p', manifestFile: 'pubspec.yaml');
 
         expect(dart.repairTest(test, slug: 'p'), isNull);
+      });
+
+      test('should allow long lines in an old dart test', () {
+        const dart = VersionFileSpec.dartSpec;
+        const slug = 'a_package_whose_name_is_as_long_as_pub_dev_allows_it_x';
+        final test = dart.renderTest(slug: slug, manifestFile: 'pubspec.yaml');
+        final old = test.replaceFirst(
+          '// ignore_for_file: lines_longer_than_80_chars\n\n',
+          '',
+        );
+
+        expect(old, isNot(test));
+        expect(dart.repairTest(old, slug: slug), test);
+        expect(dart.repairTest(test, slug: slug), isNull);
       });
     });
 
@@ -478,6 +533,19 @@ void main() {
             }
           }
         }
+      });
+
+      test('should allow long lines before a long version needs it', () {
+        // The declaration fits with 1.0.0 but not with a long release.
+        const spec = VersionFileSpec.dartSpec;
+        const slug = 'pkg_with_a_name_long_enough_for_this_one';
+        final declaration = spec.declaration(slug);
+
+        expect('$declaration\'1.0.0\';'.length, lessThanOrEqualTo(80));
+        expect(
+          spec.renderSource(slug: slug, version: '1.0.0', packageName: 'p'),
+          contains('ignore_for_file: lines_longer_than_80_chars'),
+        );
       });
 
       test('should allow long lines only for long dart package names', () {

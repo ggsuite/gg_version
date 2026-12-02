@@ -574,6 +574,47 @@ void main() {
       });
     });
 
+    group('sync(directory)', () {
+      test('should name the layout, also when nothing changed', () async {
+        addDartPackage();
+        final layout = [
+          p.normalize(sourceOf('my_package').path),
+          p.normalize(testOf('my_package').path),
+        ];
+
+        final first = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+        final second = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+
+        expect(pathsOf(first.written), unorderedEquals(layout));
+        expect(pathsOf(first.layout), layout);
+        expect(second.written, isEmpty);
+        expect(pathsOf(second.layout), layout);
+      });
+
+      test('should name nothing without a manifest or a name', () async {
+        final none = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+        expect(none.layout, isEmpty);
+
+        File('${d.path}/pubspec.yaml').writeAsStringSync('version: 1.0.0\n');
+        final nameless = await writeVersionFile.sync(
+          directory: d,
+          ggLog: (_) {},
+        );
+        expect(nameless.layout, isEmpty);
+      });
+
+      test('should name only the dart files of a hybrid', () async {
+        addDartPackage();
+        File('${d.path}/package.json').writeAsStringSync(
+          jsonEncode({'name': 'my_package', 'version': '1.2.3'}),
+        );
+
+        final result = await writeVersionFile.sync(directory: d, ggLog: (_) {});
+
+        expect(result.layout, hasLength(2));
+      });
+    });
+
     group('run()', () {
       test('should write the version file', () async {
         addDartPackage(version: '4.5.6');
