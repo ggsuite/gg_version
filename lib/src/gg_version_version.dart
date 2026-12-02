@@ -9,4 +9,4 @@
 // coverage:ignore-file
 
 /// The version of the `gg_version` package.
-const String ggVersionVersion = '5.7.4';
+const String ggVersionVersion = '5.8.0';
